@@ -1,0 +1,740 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(email) {
+      return email is string
+        && email.size() >= 5
+        && email.size() <= 254
+        && email == email.lower()
+        && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidReferenceId(ref) {
+      return ref is string && ref.size() == 14 && ref.matches('^SF-[0-9]{4}-[A-Z0-9]{6}$');
+    }
+
+    function isValidSha256Hex(value) {
+      return value is string && value.size() == 64 && value.matches('^[a-f0-9]{64}$');
+    }
+
+    // Both authorised Faith Acqua / Speak Freely full administrators (verified Google accounts)
+    function isPrimaryBootstrappedEmail(email) {
+      return email in [
+        'drahmajidatu@gmail.com',
+        'collinsdrah37@gmail.com'
+      ];
+    }
+
+    function isBootstrappedAdmin() {
+      return isEmailVerified() && isPrimaryBootstrappedEmail(authEmail());
+    }
+
+    function adminDocExists() {
+      return exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminDoc() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
+    function isActiveAdminDoc() {
+      return isEmailVerified()
+        && adminDocExists()
+        && adminDoc().get('status', 'Active') == 'Active';
+    }
+
+    function isValidAdminRoleName(role) {
+      return role is string && role in [
+        'SUPER_ADMIN',
+        'ADMINISTRATOR',
+        'DEPARTMENT_ADMIN',
+        'MANAGEMENT_VIEWER'
+      ];
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedAdmin()
+        || (isActiveAdminDoc() && adminDoc().role in ['SUPER_ADMIN', 'ADMINISTRATOR']);
+    }
+
+    function isDepartmentAdmin() {
+      return isActiveAdminDoc() && adminDoc().role == 'DEPARTMENT_ADMIN';
+    }
+
+    function isManagementViewer() {
+      return isActiveAdminDoc() && adminDoc().role == 'MANAGEMENT_VIEWER';
+    }
+
+    // Operational admins who can reply, edit, resolve, publish, and manage messages
+    function isMessageAdmin() {
+      return isSuperAdmin() || isDepartmentAdmin();
+    }
+
+    // Any authorised active admin role (includes read-only MANAGEMENT_VIEWER)
+    function isAnyAdmin() {
+      return isMessageAdmin() || isManagementViewer();
+    }
+
+    // Backwards-compatible alias for rules readability
+    function isAdmin() {
+      return isMessageAdmin();
+    }
+
+    function canAccessMessageData(data) {
+      return isSuperAdmin()
+        || isManagementViewer()
+        || (isDepartmentAdmin()
+            && 'department' in data
+            && data.department in adminDoc().get('departments', []));
+    }
+
+    function canMutateMessageData(data) {
+      return isSuperAdmin()
+        || (isDepartmentAdmin()
+            && 'department' in data
+            && data.department in adminDoc().get('departments', []));
+    }
+
+    function canMutateMessageRef(ref) {
+      return isSuperAdmin()
+        || (isDepartmentAdmin()
+            && exists(/databases/$(database)/documents/messages/$(ref))
+            && canMutateMessageData(get(/databases/$(database)/documents/messages/$(ref)).data));
+    }
+
+    function isValidDepartmentsList(list) {
+      return list is list && list.size() <= 10;
+    }
+
+    function isValidMessageDepartment(dept) {
+      return dept is string && dept in [
+        'Unassigned',
+        'Human Resources',
+        'Finance',
+        'Operations',
+        'Production',
+        'Sales and Marketing',
+        'Management'
+      ];
+    }
+
+    function isValidMessagePriority(priority) {
+      return priority is string && priority in ['Low', 'Normal', 'High', 'Urgent'];
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat in [
+        'Complaints',
+        'Suggestions',
+        'Workplace concerns',
+        'Questions for the boss',
+        'Appreciation',
+        'General feedback'
+      ];
+    }
+
+    function isValidReplyStatus(status) {
+      return status is string && status in ['Awaiting Response', 'Replied', 'Resolved'];
+    }
+
+    function isValidPublicationStatus(status) {
+      return status is string && status in ['Pending Review', 'Published', 'Hidden'];
+    }
+
+    function isValidLogoUrl(url) {
+      return url == null
+        || (url is string && url.size() == 0)
+        || (url is string
+            && url.size() <= 450000
+            && (url.matches('^https://.*')
+                || url.matches('^http://.*')
+                || url.matches('^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$')));
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidCompanySettings(data) {
+      return data.keys().hasAll(['companyName', 'updatedAt'])
+        && data.keys().hasOnly(['companyName', 'logoUrl', 'updatedAt'])
+        && data.companyName is string
+        && data.companyName.size() >= 2
+        && data.companyName.size() <= 80
+        && (!('logoUrl' in data) || isValidLogoUrl(data.logoUrl))
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['role', 'createdAt'])
+        && data.keys().hasOnly(['role', 'email', 'displayName', 'status', 'departments', 'createdAt', 'updatedAt', 'invitedBy'])
+        && isValidAdminRoleName(data.role)
+        && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254))
+        && (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('status' in data) || (data.status is string && data.status in ['Active', 'Suspended']))
+        && (!('departments' in data) || isValidDepartmentsList(data.departments))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp)
+        && (!('invitedBy' in data) || data.invitedBy == null || (data.invitedBy is string && data.invitedBy.size() <= 254));
+    }
+
+    function isValidAdminInvite(data, emailKey) {
+      return data.keys().hasAll(['email', 'role', 'status', 'createdAt', 'invitedBy'])
+        && data.keys().hasOnly(['email', 'role', 'departments', 'status', 'createdAt', 'invitedBy', 'claimedByUid', 'claimedAt'])
+        && data.email is string
+        && data.email == emailKey
+        && isValidAdminRoleName(data.role)
+        && (!('departments' in data) || isValidDepartmentsList(data.departments))
+        && data.status is string
+        && data.status in ['Pending', 'Claimed', 'Revoked']
+        && data.createdAt is timestamp
+        && data.invitedBy is string
+        && data.invitedBy.size() <= 254
+        && (!('claimedByUid' in data) || data.claimedByUid == null || isValidId(data.claimedByUid))
+        && (!('claimedAt' in data) || data.claimedAt == null || data.claimedAt is timestamp);
+    }
+
+    function isValidMessageCreate(data, referenceNumber) {
+      return data.keys().hasAll([
+          'referenceNumber',
+          'subject',
+          'content',
+          'category',
+          'submittedAt',
+          'replyStatus',
+          'publicationStatus',
+          'replyCount'
+        ])
+        && data.keys().hasOnly([
+          'referenceNumber',
+          'subject',
+          'content',
+          'category',
+          'submittedAt',
+          'replyStatus',
+          'publicationStatus',
+          'replyCount',
+          'receiptHash'
+        ])
+        && data.referenceNumber is string
+        && data.referenceNumber == referenceNumber
+        && data.subject is string
+        && data.subject.size() <= 160
+        && data.content is string
+        && data.content.size() >= 10
+        && data.content.size() <= 4000
+        && isValidCategory(data.category)
+        && data.submittedAt is timestamp
+        && data.submittedAt == request.time
+        && data.replyStatus == 'Awaiting Response'
+        && data.publicationStatus == 'Pending Review'
+        && data.replyCount is int
+        && data.replyCount == 0
+        && (!('receiptHash' in data) || isValidSha256Hex(data.receiptHash));
+    }
+
+    function isValidMessageAdminShape(data) {
+      return data.keys().hasAll([
+          'referenceNumber',
+          'subject',
+          'content',
+          'category',
+          'submittedAt',
+          'replyStatus',
+          'publicationStatus',
+          'replyCount'
+        ])
+        && data.keys().hasOnly([
+          'referenceNumber',
+          'subject',
+          'content',
+          'category',
+          'submittedAt',
+          'replyStatus',
+          'publicationStatus',
+          'replyCount',
+          'latestReplyAt',
+          'receiptHash',
+          'department',
+          'priority'
+        ])
+        && data.referenceNumber is string
+        && isValidReferenceId(data.referenceNumber)
+        && data.subject is string
+        && data.subject.size() <= 160
+        && data.content is string
+        && data.content.size() >= 10
+        && data.content.size() <= 4000
+        && isValidCategory(data.category)
+        && data.submittedAt is timestamp
+        && isValidReplyStatus(data.replyStatus)
+        && isValidPublicationStatus(data.publicationStatus)
+        && data.replyCount is int
+        && data.replyCount >= 0
+        && data.replyCount <= 1000
+        && (!('latestReplyAt' in data) || data.latestReplyAt == null || data.latestReplyAt is timestamp)
+        && (!('receiptHash' in data) || isValidSha256Hex(data.receiptHash))
+        && (!('department' in data) || isValidMessageDepartment(data.department))
+        && (!('priority' in data) || isValidMessagePriority(data.priority));
+    }
+
+    function isValidMessageStatusCreate(data) {
+      return data.keys().hasAll([
+          'referenceNumber',
+          'category',
+          'submittedAt',
+          'replyStatus',
+          'publicationStatus',
+          'replyCount'
+        ])
+        && data.keys().hasOnly([
+          'referenceNumber',
+          'category',
+          'submittedAt',
+          'replyStatus',
+          'publicationStatus',
+          'replyCount'
+        ])
+        && isValidReferenceId(data.referenceNumber)
+        && isValidCategory(data.category)
+        && data.submittedAt is timestamp
+        && data.submittedAt == request.time
+        && data.replyStatus == 'Awaiting Response'
+        && data.publicationStatus == 'Pending Review'
+        && data.replyCount is int
+        && data.replyCount == 0;
+    }
+
+    function isValidMessageStatusAdminShape(data) {
+      return data.keys().hasAll([
+          'referenceNumber',
+          'category',
+          'submittedAt',
+          'replyStatus',
+          'publicationStatus',
+          'replyCount'
+        ])
+        && data.keys().hasOnly([
+          'referenceNumber',
+          'category',
+          'submittedAt',
+          'replyStatus',
+          'publicationStatus',
+          'replyCount',
+          'latestReplyAt'
+        ])
+        && isValidReferenceId(data.referenceNumber)
+        && isValidCategory(data.category)
+        && data.submittedAt is timestamp
+        && isValidReplyStatus(data.replyStatus)
+        && isValidPublicationStatus(data.publicationStatus)
+        && data.replyCount is int
+        && data.replyCount >= 0
+        && data.replyCount <= 1000
+        && (!('latestReplyAt' in data) || data.latestReplyAt == null || data.latestReplyAt is timestamp);
+    }
+
+    function isValidReplyVisibility(data) {
+      return !('visibility' in data)
+        || (data.visibility is string
+            && ((data.visibility == 'Public' && data.publicationStatus == 'Published')
+                || (data.visibility == 'Private' && data.publicationStatus == 'Hidden')));
+    }
+
+    function isValidReplyCreate(data) {
+      return data.keys().hasAll(['content', 'repliedAt', 'publicationStatus', 'adminUid'])
+        && data.keys().hasOnly(['content', 'repliedAt', 'updatedAt', 'publicationStatus', 'visibility', 'adminUid'])
+        && data.content is string
+        && data.content.size() >= 2
+        && data.content.size() <= 4000
+        && data.repliedAt is timestamp
+        && data.repliedAt == request.time
+        && (!('updatedAt' in data) || data.updatedAt == null)
+        && data.publicationStatus is string
+        && data.publicationStatus in ['Published', 'Hidden']
+        && isValidReplyVisibility(data)
+        && data.adminUid is string
+        && data.adminUid == request.auth.uid
+        && isValidId(data.adminUid);
+    }
+
+    function isValidReplyUpdate(data, prev) {
+      return data.keys().hasAll(['content', 'repliedAt', 'publicationStatus', 'adminUid'])
+        && data.keys().hasOnly(['content', 'repliedAt', 'updatedAt', 'publicationStatus', 'visibility', 'adminUid'])
+        && data.content is string
+        && data.content.size() >= 2
+        && data.content.size() <= 4000
+        && data.repliedAt == prev.repliedAt
+        && data.adminUid == prev.adminUid
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time
+        && data.publicationStatus is string
+        && data.publicationStatus in ['Published', 'Hidden']
+        && isValidReplyVisibility(data);
+    }
+
+    function isValidPrivateReplyCreate(data) {
+      return data.keys().hasAll(['content', 'repliedAt', 'adminUid'])
+        && data.keys().hasOnly(['content', 'repliedAt', 'updatedAt', 'adminUid'])
+        && data.content is string
+        && data.content.size() >= 2
+        && data.content.size() <= 4000
+        && data.repliedAt is timestamp
+        && data.repliedAt == request.time
+        && (!('updatedAt' in data) || data.updatedAt == null)
+        && data.adminUid is string
+        && data.adminUid == request.auth.uid
+        && isValidId(data.adminUid);
+    }
+
+    function isValidPrivateReplyUpdate(data, prev) {
+      return data.keys().hasAll(['content', 'repliedAt', 'adminUid'])
+        && data.keys().hasOnly(['content', 'repliedAt', 'updatedAt', 'adminUid'])
+        && data.content is string
+        && data.content.size() >= 2
+        && data.content.size() <= 4000
+        && data.repliedAt == prev.repliedAt
+        && data.adminUid == prev.adminUid
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidMessageReceiptCreate(data, referenceNumber) {
+      return data.keys().hasAll(['referenceNumber', 'receiptHash', 'createdAt'])
+        && data.keys().hasOnly(['referenceNumber', 'receiptHash', 'createdAt'])
+        && isValidReferenceId(data.referenceNumber)
+        && data.referenceNumber == referenceNumber
+        && isValidSha256Hex(data.receiptHash)
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidFollowUpCreate(data, receiptHash) {
+      return data.keys().hasAll(['referenceNumber', 'content', 'sentAt', 'sender'])
+        && data.keys().hasOnly(['referenceNumber', 'content', 'sentAt', 'sender'])
+        && isValidReferenceId(data.referenceNumber)
+        && exists(/databases/$(database)/documents/messageStatus/$(receiptHash))
+        && data.referenceNumber == get(/databases/$(database)/documents/messageStatus/$(receiptHash)).data.referenceNumber
+        && data.content is string
+        && data.content.size() >= 2
+        && data.content.size() <= 4000
+        && data.sentAt is timestamp
+        && data.sentAt == request.time
+        && data.sender == 'Employee';
+    }
+
+    // ---------- /settings/{docId} ----------
+    match /settings/{docId} {
+      allow get: if isValidId(docId) && docId == 'company';
+      allow list: if false;
+      allow create, update: if isSuperAdmin()
+        && isValidId(docId)
+        && docId == 'company'
+        && isValidCompanySettings(incoming());
+      allow delete: if false;
+    }
+
+    // ---------- /admins/{uid} ----------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+
+      // Create allowed when:
+      // 1) A Super Admin explicitly provisions an admin doc, OR
+      // 2) Either bootstrapped full admin self-registers their own verified UID as SUPER_ADMIN, OR
+      // 3) An invited verified user claims their pending /adminInvites/{email} with the EXACT invited role & departments.
+      allow create: if isValidId(uid)
+        && isValidAdminRecord(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            isOwner(uid)
+            && isBootstrappedAdmin()
+            && incoming().role == 'SUPER_ADMIN'
+            && incoming().get('status', 'Active') == 'Active'
+            && incoming().get('email', '') == authEmail()
+            && incoming().get('departments', []).size() == 0
+          )
+          || (
+            isOwner(uid)
+            && isEmailVerified()
+            && exists(/databases/$(database)/documents/adminInvites/$(authEmail()))
+            && get(/databases/$(database)/documents/adminInvites/$(authEmail())).data.status == 'Pending'
+            && incoming().role == get(/databases/$(database)/documents/adminInvites/$(authEmail())).data.role
+            && incoming().get('departments', []) == get(/databases/$(database)/documents/adminInvites/$(authEmail())).data.get('departments', [])
+            && incoming().get('status', 'Active') == 'Active'
+            && incoming().get('email', '') == authEmail()
+            && getAfter(/databases/$(database)/documents/adminInvites/$(authEmail())).data.status == 'Claimed'
+            && getAfter(/databases/$(database)/documents/adminInvites/$(authEmail())).data.claimedByUid == uid
+          )
+        );
+
+      allow update: if isValidId(uid)
+        && isValidAdminRecord(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Primary bootstrapped admins cannot be suspended or demoted below SUPER_ADMIN
+          (
+            isSuperAdmin()
+            && (
+              !(existing().get('email', '') in ['drahmajidatu@gmail.com', 'collinsdrah37@gmail.com'])
+              || (incoming().role in ['SUPER_ADMIN', 'ADMINISTRATOR'] && incoming().get('status', 'Active') == 'Active')
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'email', 'displayName', 'status', 'departments', 'updatedAt'])
+          )
+          || (
+            // Allow an active admin to sync only their own displayName
+            isOwner(uid)
+            && isAnyAdmin()
+            && incoming().role == existing().role
+            && incoming().get('status', 'Active') == existing().get('status', 'Active')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+
+      // Primary bootstrapped admin records are protected from deletion
+      allow delete: if isSuperAdmin()
+        && isValidId(uid)
+        && !(existing().get('email', '') in ['drahmajidatu@gmail.com', 'collinsdrah37@gmail.com']);
+    }
+
+    // ---------- /adminInvites/{email} ----------
+    match /adminInvites/{email} {
+      allow get: if isValidEmailKey(email) && (isSuperAdmin() || (isEmailVerified() && authEmail() == email));
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && isValidEmailKey(email)
+        && isValidAdminInvite(incoming(), email)
+        && incoming().status == 'Pending'
+        && incoming().createdAt == request.time;
+      allow update: if isValidEmailKey(email)
+        && isValidAdminInvite(incoming(), email)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().invitedBy == existing().invitedBy
+        && (
+          // Super Admin can revoke or update role/departments on pending invites
+          (isSuperAdmin() && existing().status == 'Pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'departments', 'status']))
+          || (isSuperAdmin() && existing().status == 'Revoked'
+            && incoming().status == 'Pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'departments', 'status']))
+          // Invited user atomically marks their own invite as Claimed when creating /admins/{uid}
+          || (
+            isEmailVerified()
+            && authEmail() == email
+            && existing().status == 'Pending'
+            && incoming().status == 'Claimed'
+            && incoming().role == existing().role
+            && incoming().get('departments', []) == existing().get('departments', [])
+            && incoming().claimedByUid == request.auth.uid
+            && incoming().claimedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'claimedAt'])
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidEmailKey(email);
+    }
+
+    // ---------- /messageStatus/{receiptHash} ----------
+    match /messageStatus/{receiptHash} {
+      allow get: if isValidSha256Hex(receiptHash);
+      allow list: if false;
+      allow create: if isValidSha256Hex(receiptHash)
+        && isValidMessageStatusCreate(incoming());
+      allow update: if isAdmin()
+        && isValidSha256Hex(receiptHash)
+        && canMutateMessageRef(existing().referenceNumber)
+        && isValidMessageStatusAdminShape(incoming())
+        && incoming().referenceNumber == existing().referenceNumber
+        && incoming().category == existing().category
+        && incoming().submittedAt == existing().submittedAt
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['replyStatus'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['publicationStatus'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['replyStatus', 'publicationStatus', 'replyCount', 'latestReplyAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['replyStatus', 'replyCount', 'latestReplyAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['replyStatus', 'replyCount'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['replyCount'])
+        );
+      allow delete: if isSuperAdmin() && isValidSha256Hex(receiptHash);
+
+      // Capability-gated private replies visible only to holders of the exact SHA-256 receiptHash
+      match /privateReplies/{replyId} {
+        allow get: if isValidSha256Hex(receiptHash) && isValidId(replyId);
+        allow list: if isValidSha256Hex(receiptHash);
+        allow create: if isAdmin()
+          && isValidSha256Hex(receiptHash)
+          && isValidId(replyId)
+          && isValidPrivateReplyCreate(incoming())
+          && exists(/databases/$(database)/documents/messageStatus/$(receiptHash))
+          && canMutateMessageRef(get(/databases/$(database)/documents/messageStatus/$(receiptHash)).data.referenceNumber);
+        allow update: if isAdmin()
+          && isValidSha256Hex(receiptHash)
+          && isValidId(replyId)
+          && isValidPrivateReplyUpdate(incoming(), existing())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt'])
+          && exists(/databases/$(database)/documents/messageStatus/$(receiptHash))
+          && canMutateMessageRef(get(/databases/$(database)/documents/messageStatus/$(receiptHash)).data.referenceNumber);
+        allow delete: if isAdmin()
+          && isValidSha256Hex(receiptHash)
+          && isValidId(replyId)
+          && exists(/databases/$(database)/documents/messageStatus/$(receiptHash))
+          && canMutateMessageRef(get(/databases/$(database)/documents/messageStatus/$(receiptHash)).data.referenceNumber);
+      }
+
+      // Capability-gated anonymous employee follow-up replies (immutable once sent)
+      match /followUps/{followUpId} {
+        allow get: if isValidSha256Hex(receiptHash) && isValidId(followUpId);
+        allow list: if isValidSha256Hex(receiptHash);
+        allow create: if isValidSha256Hex(receiptHash)
+          && isValidId(followUpId)
+          && isValidFollowUpCreate(incoming(), receiptHash);
+        allow update: if false;
+        allow delete: if isAdmin()
+          && isValidSha256Hex(receiptHash)
+          && isValidId(followUpId)
+          && exists(/databases/$(database)/documents/messageStatus/$(receiptHash))
+          && canMutateMessageRef(get(/databases/$(database)/documents/messageStatus/$(receiptHash)).data.referenceNumber);
+      }
+    }
+
+    // Admin-only lookup mapping referenceNumber -> receiptHash so public /messages never expose the capability token
+    match /messageReceipts/{referenceNumber} {
+      allow get: if isValidReferenceId(referenceNumber)
+        && (isSuperAdmin()
+            || isManagementViewer()
+            || (isDepartmentAdmin()
+                && exists(/databases/$(database)/documents/messages/$(referenceNumber))
+                && canAccessMessageData(get(/databases/$(database)/documents/messages/$(referenceNumber)).data)));
+      allow list: if isSuperAdmin() || isManagementViewer();
+      allow create: if isValidReferenceId(referenceNumber)
+        && isValidMessageReceiptCreate(incoming(), referenceNumber)
+        && !exists(/databases/$(database)/documents/messages/$(referenceNumber))
+        && getAfter(/databases/$(database)/documents/messages/$(referenceNumber)).data.referenceNumber == referenceNumber
+        && getAfter(/databases/$(database)/documents/messageStatus/$(incoming().receiptHash)).data.referenceNumber == referenceNumber;
+      allow update: if false;
+      allow delete: if isSuperAdmin() && isValidReferenceId(referenceNumber);
+    }
+
+    // Collection-group read for unrestricted admins so the inbox loads follow-ups in one bounded query
+    match /{path=**}/followUps/{followUpId} {
+      allow list: if isSuperAdmin() || isManagementViewer();
+    }
+
+    // ---------- /messages/{referenceNumber} ----------
+    match /messages/{referenceNumber} {
+      allow get: if isValidReferenceId(referenceNumber)
+        && (isSuperAdmin()
+            || isManagementViewer()
+            || (resource != null
+                && (existing().publicationStatus == 'Published'
+                    || canAccessMessageData(existing()))));
+
+      allow list: if existing().publicationStatus == 'Published'
+        || isSuperAdmin()
+        || isManagementViewer()
+        || (isDepartmentAdmin()
+            && 'department' in existing()
+            && existing().department in adminDoc().get('departments', []));
+
+      allow create: if isValidReferenceId(referenceNumber)
+        && isValidMessageCreate(incoming(), referenceNumber);
+
+      allow update: if isValidReferenceId(referenceNumber)
+        && isValidMessageAdminShape(incoming())
+        && incoming().referenceNumber == existing().referenceNumber
+        && incoming().subject == existing().subject
+        && incoming().content == existing().content
+        && incoming().category == existing().category
+        && incoming().submittedAt == existing().submittedAt
+        && incoming().get('receiptHash', null) == existing().get('receiptHash', null)
+        && (
+          (isSuperAdmin() && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['department'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['department', 'priority'])
+          ))
+          || (canMutateMessageData(existing()) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['priority'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['replyStatus'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['publicationStatus'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['replyStatus', 'publicationStatus', 'replyCount', 'latestReplyAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['replyStatus', 'replyCount', 'latestReplyAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['replyStatus', 'replyCount'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['replyCount'])
+          ))
+        );
+
+      allow delete: if isSuperAdmin() && isValidReferenceId(referenceNumber);
+
+      // ---------- /messages/{referenceNumber}/replies/{replyId} ----------
+      match /replies/{replyId} {
+        allow get: if isValidReferenceId(referenceNumber)
+          && isValidId(replyId)
+          && (canAccessMessageData(get(/databases/$(database)/documents/messages/$(referenceNumber)).data)
+              || (get(/databases/$(database)/documents/messages/$(referenceNumber)).data.publicationStatus == 'Published'
+                  && existing().publicationStatus == 'Published'));
+
+        allow list: if isValidReferenceId(referenceNumber)
+          && (canAccessMessageData(get(/databases/$(database)/documents/messages/$(referenceNumber)).data)
+              || (get(/databases/$(database)/documents/messages/$(referenceNumber)).data.publicationStatus == 'Published'
+                  && existing().publicationStatus == 'Published'));
+
+        // Public replies atomically guarantee parent message is Published.
+        // Private replies (Hidden) do not require publishing the parent message.
+        allow create: if isValidReferenceId(referenceNumber)
+          && isValidId(replyId)
+          && isValidReplyCreate(incoming())
+          && exists(/databases/$(database)/documents/messages/$(referenceNumber))
+          && canMutateMessageData(get(/databases/$(database)/documents/messages/$(referenceNumber)).data)
+          && (incoming().publicationStatus == 'Hidden'
+              || getAfter(/databases/$(database)/documents/messages/$(referenceNumber)).data.publicationStatus == 'Published');
+
+        allow update: if isValidReferenceId(referenceNumber)
+          && isValidId(replyId)
+          && isValidReplyUpdate(incoming(), existing())
+          && canMutateMessageData(get(/databases/$(database)/documents/messages/$(referenceNumber)).data)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt', 'publicationStatus', 'visibility'])
+          && (incoming().publicationStatus == 'Hidden'
+              || getAfter(/databases/$(database)/documents/messages/$(referenceNumber)).data.publicationStatus == 'Published');
+
+        allow delete: if isValidReferenceId(referenceNumber)
+          && isValidId(replyId)
+          && canMutateMessageData(get(/databases/$(database)/documents/messages/$(referenceNumber)).data);
+      }
+    }
+  }
+}

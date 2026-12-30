@@ -1,0 +1,6 @@
+{
+  "name": "Speak Freely",
+  "description": "A secure, anonymous employee communication and feedback platform connecting teams directly with leadership.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

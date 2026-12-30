@@ -1,0 +1,363 @@
+{
+  "entities": {
+    "CompanySettings": {
+      "title": "CompanySettings",
+      "description": "Editable company branding displayed across the Speak Freely portal.",
+      "type": "object",
+      "properties": {
+        "companyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Display name shown in the header, footer, and page title."
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "Optional raster data URL or https/http image URL for the company logo (empty string when unset)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last branding update."
+        }
+      },
+      "required": ["companyName", "updatedAt"]
+    },
+    "FeedbackMessage": {
+      "title": "FeedbackMessage",
+      "description": "Anonymous employee feedback message containing zero sender identity fields.",
+      "type": "object",
+      "properties": {
+        "referenceNumber": {
+          "type": "string",
+          "minLength": 14,
+          "maxLength": 14,
+          "pattern": "^SF-[0-9]{4}-[A-Z0-9]{6}$",
+          "description": "Unique non-sequential reference code matching the document ID."
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional subject summary."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 4000,
+          "description": "Body of the anonymous employee message."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Complaints",
+            "Suggestions",
+            "Workplace concerns",
+            "Questions for the boss",
+            "Appreciation",
+            "General feedback"
+          ],
+          "description": "Feedback category selected by the employee."
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp recorded on submission."
+        },
+        "replyStatus": {
+          "type": "string",
+          "enum": ["Awaiting Response", "Replied", "Resolved"],
+          "description": "Current response status managed by the administrator."
+        },
+        "publicationStatus": {
+          "type": "string",
+          "enum": ["Pending Review", "Published", "Hidden"],
+          "description": "Controls visibility on the public message board."
+        },
+        "replyCount": {
+          "type": "integer",
+          "description": "Count of published/saved replies under this message."
+        },
+        "latestReplyAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp of the most recent administrator reply."
+        },
+        "receiptHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Legacy optional SHA-256 hash; new messages store receiptHash exclusively in admin-only /messageReceipts."
+        },
+        "department": {
+          "type": "string",
+          "enum": [
+            "Unassigned",
+            "Human Resources",
+            "Finance",
+            "Operations",
+            "Production",
+            "Sales and Marketing",
+            "Management"
+          ],
+          "description": "Internal department assigned by a Super Admin."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["Low", "Normal", "High", "Urgent"],
+          "description": "Internal triage priority managed by authorised administrators."
+        }
+      },
+      "required": [
+        "referenceNumber",
+        "subject",
+        "content",
+        "category",
+        "submittedAt",
+        "replyStatus",
+        "publicationStatus",
+        "replyCount"
+      ]
+    },
+    "MessageReply": {
+      "title": "MessageReply",
+      "description": "Official administrator response stored in a subcollection under its parent message.",
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 4000,
+          "description": "Official reply text written by an administrator."
+        },
+        "repliedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the reply was published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp when the reply was last edited."
+        },
+        "publicationStatus": {
+          "type": "string",
+          "enum": ["Published", "Hidden"],
+          "description": "Visibility of this reply on the public message board."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["Public", "Private"],
+          "description": "Explicit reply mode: Public appears on the message board; Private is delivered only to the tracking-key receipt."
+        },
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the administrator who wrote the reply."
+        }
+      },
+      "required": ["content", "repliedAt", "publicationStatus", "adminUid"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Authorised administrator record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["SUPER_ADMIN", "ADMINISTRATOR", "DEPARTMENT_ADMIN", "MANAGEMENT_VIEWER"],
+          "description": "Authorisation tier assigned to the administrator."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Verified lowercase email address associated with the administrator record."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "Suspended"]
+        },
+        "departments": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "invitedBy": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when access was granted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["role", "createdAt"]
+    },
+    "AdminInvite": {
+      "title": "AdminInvite",
+      "description": "Controlled administrator invitation keyed by normalized lowercase email, claimed atomically when the invited user signs in via Google.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "enum": ["SUPER_ADMIN", "ADMINISTRATOR", "DEPARTMENT_ADMIN", "MANAGEMENT_VIEWER"]
+        },
+        "departments": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Claimed", "Revoked"]
+        },
+        "invitedBy": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "claimedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "status", "createdAt", "invitedBy"]
+    },
+    "MessageStatusReceipt": {
+      "title": "MessageStatusReceipt",
+      "description": "Capability-gated status-only receipt keyed by SHA-256 of referenceNumber and private tracking key. Stores zero message content or sender identity fields.",
+      "type": "object",
+      "properties": {
+        "referenceNumber": {
+          "type": "string",
+          "minLength": 14,
+          "maxLength": 14,
+          "pattern": "^SF-[0-9]{4}-[A-Z0-9]{6}$"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Complaints",
+            "Suggestions",
+            "Workplace concerns",
+            "Questions for the boss",
+            "Appreciation",
+            "General feedback"
+          ]
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "replyStatus": {
+          "type": "string",
+          "enum": ["Awaiting Response", "Replied", "Resolved"]
+        },
+        "publicationStatus": {
+          "type": "string",
+          "enum": ["Pending Review", "Published", "Hidden"]
+        },
+        "replyCount": {
+          "type": "integer"
+        },
+        "latestReplyAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "referenceNumber",
+        "category",
+        "submittedAt",
+        "replyStatus",
+        "publicationStatus",
+        "replyCount"
+      ]
+    }
+  },
+  "firestore": {
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/CompanySettings" },
+      "description": "Global branding document stored at /settings/company."
+    },
+    "/messages/{referenceNumber}": {
+      "schema": { "$ref": "#/entities/FeedbackMessage" },
+      "description": "Anonymous feedback messages keyed strictly by non-sequential reference number."
+    },
+    "/messages/{referenceNumber}/replies/{replyId}": {
+      "schema": { "$ref": "#/entities/MessageReply" },
+      "description": "Official administrator replies associated with a specific feedback message."
+    },
+    "/messageStatus/{receiptHash}": {
+      "schema": { "$ref": "#/entities/MessageStatusReceipt" },
+      "description": "Status-only receipts keyed by SHA-256 of reference number and private tracking key."
+    },
+    "/messageStatus/{receiptHash}/privateReplies/{replyId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "content": { "type": "string", "minLength": 2, "maxLength": 4000 },
+          "repliedAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" },
+          "adminUid": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "required": ["content", "repliedAt", "adminUid"]
+      },
+      "description": "Capability-gated mirror of private administrator replies accessible only with the exact tracking-key receiptHash."
+    },
+    "/messageStatus/{receiptHash}/followUps/{followUpId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "referenceNumber": { "type": "string", "minLength": 14, "maxLength": 14 },
+          "content": { "type": "string", "minLength": 2, "maxLength": 4000 },
+          "sentAt": { "type": "string", "format": "date-time" },
+          "sender": { "type": "string", "enum": ["Employee"] }
+        },
+        "required": ["referenceNumber", "content", "sentAt", "sender"]
+      },
+      "description": "Immutable anonymous employee follow-up replies gated strictly by the SHA-256 tracking-key receiptHash."
+    },
+    "/messageReceipts/{referenceNumber}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "referenceNumber": { "type": "string", "minLength": 14, "maxLength": 14 },
+          "receiptHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+          "createdAt": { "type": "string", "format": "date-time" }
+        },
+        "required": ["referenceNumber", "receiptHash", "createdAt"]
+      },
+      "description": "Admin-only pointer from reference number to capability receiptHash so published messages never expose tracking capabilities."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Authorised administrator UID registry checked by security rules."
+    },
+    "/adminInvites/{email}": {
+      "schema": { "$ref": "#/entities/AdminInvite" },
+      "description": "Pending and claimed administrator invitations keyed by verified lowercase email."
+    }
+  }
+}
